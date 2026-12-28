@@ -13,6 +13,7 @@ const {
   PROFILE_META_SELECTORS,
   OWNER_USERNAME_REGEX_PATTERNS,
   USERNAME_FROM_TEXT_PATTERNS,
+  COOKIE_FILE,
 } = require('./constants');
 const {
   normalizeInstagramUsername,
@@ -21,6 +22,7 @@ const {
   resolveInstagramInput,
   finishProgressLine,
   createSmoothProgress,
+  createNullProgress,
   loadCookies,
 } = require('./cli');
 const {
@@ -252,8 +254,17 @@ async function resolveProfileTarget(session, input) {
   return resolveProfileTargetFromResourceUrl(session.page, resolvedInput.sourceUrl);
 }
 
-async function createBrowserSession() {
-  const browser = await puppeteer.launch(BROWSER_LAUNCH_OPTIONS);
+async function createBrowserSession(options = {}) {
+  const {
+    headless = true,
+    cookieFile = COOKIE_FILE,
+    silent = false,
+  } = options;
+
+  const browser = await puppeteer.launch({
+    ...BROWSER_LAUNCH_OPTIONS,
+    headless: headless !== false,
+  });
   const page = await browser.newPage();
   const detailPage = await browser.newPage();
   const userAgent = DEFAULT_USER_AGENT;
@@ -263,13 +274,13 @@ async function createBrowserSession() {
   await page.setExtraHTTPHeaders({ 'accept-language': DEFAULT_ACCEPT_LANGUAGE });
   await detailPage.setExtraHTTPHeaders({ 'accept-language': DEFAULT_ACCEPT_LANGUAGE });
 
-  const cookies = loadCookies();
+  const cookies = loadCookies(cookieFile, silent);
   if (cookies.length > 0) {
     await page.setCookie(...cookies);
     await detailPage.setCookie(...cookies);
   }
 
-  return { browser, page, detailPage, userAgent };
+  return { browser, page, detailPage, userAgent, cookies };
 }
 
 async function closeBrowserSession(session) {
@@ -569,8 +580,10 @@ function summarizeTimelinePosts(posts) {
   return summary;
 }
 
-async function scanProfile(session, profileUrl) {
-  const progress = createSmoothProgress('Scan progress', 100);
+async function scanProfile(session, profileUrl, options = {}) {
+  const { quiet = false, onLog } = options;
+  const log = typeof onLog === 'function' ? onLog : quiet ? () => {} : null;
+  const progress = quiet ? createNullProgress() : createSmoothProgress('Scan progress', 100);
 
   try {
     progress.pulseUntil(12, 'Resolving input URL');
@@ -638,7 +651,8 @@ async function scanProfile(session, profileUrl) {
     );
     progress.set(96, `Highlight collection complete: ${highlightAssets.length} item(s)`);
     progress.complete('Scan complete');
-    console.log(`Collected ${storyAssets.length} story item(s) and ${highlightAssets.length} highlight item(s).`);
+    if (!quiet) console.log(`Collected ${storyAssets.length} story item(s) and ${highlightAssets.length} highlight item(s).`);
+    if (log) log(`Scanned profile @${profileData.username}: ${timelinePosts.length} post(s)`);
 
     return {
       session,

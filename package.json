@@ -1,9 +1,12 @@
 {
   "name": "instagram-cli-downloader",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "A powerful and fast Instagram CLI Downloader. Download Instagram posts, reels, videos, photos, stories, and highlights in bulk directly from your terminal.",
   "license": "MIT",
   "main": "index.js",
+  "bin": {
+    "instagram-dl": "./index.js"
+  },
   "keywords": [
     "instagram downloader",
     "cli",

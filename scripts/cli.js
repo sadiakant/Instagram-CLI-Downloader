@@ -446,10 +446,19 @@ function ensureDirectoryExists(directoryPath) {
   }
 }
 
-function loadCookies(cookieFile = COOKIE_FILE) {
+function createNullProgress() {
+  return {
+    set() {},
+    pulseUntil() {},
+    complete() {},
+    stop() {},
+  };
+}
+
+function loadCookies(cookieFile = COOKIE_FILE, silent = false) {
   try {
     if (!fs.existsSync(cookieFile)) {
-      console.log(`Warning: ${cookieFile} not found. Running without cookies.`);
+      if (!silent) console.log(`Warning: ${cookieFile} not found. Running without cookies.`);
       return [];
     }
 
@@ -475,10 +484,10 @@ function loadCookies(cookieFile = COOKIE_FILE) {
       return normalized;
     });
 
-    console.log(`Loaded ${normalizedCookies.length} cookies from ${cookieFile}`);
+    if (!silent) console.log(`Loaded ${normalizedCookies.length} cookies from ${cookieFile}`);
     return normalizedCookies;
   } catch (error) {
-    console.log(`Warning: Could not load cookies: ${error.message}`);
+    if (!silent) console.log(`Warning: Could not load cookies: ${error.message}`);
     return [];
   }
 }
@@ -618,6 +627,7 @@ module.exports = {
   renderActivityLine,
   createSmoothProgress,
   ensureDirectoryExists,
+  createNullProgress,
   loadCookies,
   askDownloadMode,
   askSelectedMediaLinks,

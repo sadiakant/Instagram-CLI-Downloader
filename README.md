@@ -45,21 +45,40 @@ If you find this tool helpful, please consider giving it a 🌟 on [GitHub](http
     npm start
     ```
 
-### 🍪 Cookie Configuration (Required for Scraping)
-
-To download private posts or bypass rate limits, you must provide your Instagram session cookies.
-
-1.  **Install a Cookie Extractor Extension**: Install a Chrome extension like **[Cookie Editor](https://cookie-editor.com/)**.
-2.  **Log into Instagram**: Open your browser and log into your [Instagram](https://www.instagram.com/) account.
-3.  **Extract Cookies**: Open the extension and export your cookies in **JSON format**.
-4.  **Save the File**: 
-    - Inside your project directory, create a folder named `.env` (if it doesn't exist).
-    - Create a new file named `cookie.json` inside the `.env` folder.
-    - Paste the copied JSON cookies into this file and save it (`.env/cookie.json`).
-
 ## 🚀 Usage
 
-Using the **Instagram CLI Downloader** is incredibly straightforward thanks to its interactive terminal interface.
+The tool works both as a **non-interactive CLI** (scriptable, agent-friendly) and as an **interactive** menu. With no arguments it drops into the interactive menu.
+
+### Non-interactive CLI
+
+Download one or more specific links (reels, posts, stories, highlights):
+
+```bash
+# single link
+node index.js download -u https://www.instagram.com/reel/ABC123/
+
+# several links
+node index.js download https://www.instagram.com/reel/ABC123/ \
+    https://www.instagram.com/reel/XYZ789/ -o ./videos
+
+# read links from a file (URLs are auto-detected, e.g. a chat export)
+node index.js download -f links.txt -o ./videos
+
+# package into a single ZIP instead of loose files
+node index.js download -f links.txt -o ./videos --zip
+```
+
+Bulk-download a whole profile:
+
+```bash
+node index.js profile --user someuser --type reels,photos -o ./out
+node index.js profile --user https://www.instagram.com/someuser/ --type whole
+```
+
+Run `node index.js --help` for the full option reference. If you install globally
+(`npm install -g .`) the same commands are available as `instagram-dl`.
+
+### Interactive mode
 
 1.  Start the CLI by running `npm start`.
 2.  **Select Download Mode:**
@@ -70,6 +89,17 @@ Using the **Instagram CLI Downloader** is incredibly straightforward thanks to i
     *   Enter `2` for Reels, or `1,3,7` for Videos, Photos, and Stories.
     *   Select `9` to download the **Whole Profile**.
 4.  **Wait for Download**: The CLI will fetch the highest quality assets, download them, and package them into a neatly named `.zip` file in the `Downloads` folder of the project directory.
+
+### Cookie Configuration (Optional)
+
+To download private posts or bypass rate limits, you can provide your Instagram session cookies.
+
+1.  **Install a Cookie Extractor Extension**: Install a Chrome extension like **[Cookie Editor](https://cookie-editor.com/)**.
+2.  **Log into Instagram**: Open your browser and log into your [Instagram](https://www.instagram.com/) account.
+3.  **Extract Cookies**: Open the extension and export your cookies in **JSON format**.
+4.  **Save the File**: Save the JSON as `.env/cookie.json` inside the project directory (or pass any path with `--cookies <path>`).
+
+Public reels and posts generally download without cookies.
 
 ## 📂 Project Structure
 
