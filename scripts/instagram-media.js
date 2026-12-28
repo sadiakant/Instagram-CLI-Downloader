@@ -95,12 +95,124 @@ function getPermalinkForNode(node, username) {
   return `https://www.instagram.com/${username}/${route}/${node.code}/`;
 }
 
-async function hydratePostNode(page, postUrl) {
+function extractShortcodeFromUrl(url) {
   try {
-    await page.goto(postUrl, { waitUntil: NAVIGATION_WAIT_UNTIL, timeout: NAVIGATION_TIMEOUT_MS });
-    const html = await page.content();
-    const payload = extractJsonValueAfterKey(html, '"xdt_api__v1__media__shortcode__web_info":');
-    return payload?.items?.[0] || null;
+    const parsed = new URL(url);
+    const parts = parsed.pathname
+      .split('/')
+      .filter(Boolean)
+      .map((segment) => decodeURIComponent(segment));
+    if (['p', 'reel', 'reels', 'tv'].includes(parts[0]) && parts[1]) {
+      return parts[1];
+    }
+  } catch {
+    // Ignore malformed URLs.
+  }
+  return null;
+}
+
+function isMediaItemNode(node) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+
+  const code = node.code || node.shortcode;
+  if (typeof code !== 'string' || !code) return false;
+
+  return (
+    Array.isArray(node.video_versions) ||
+    Array.isArray(node.carousel_media) ||
+    Boolean(node.image_versions2) ||
+    typeof node.media_type === 'number'
+  );
+}
+
+function collectMediaItemNodes(value, out) {
+  if (!value || typeof value !== 'object') return out;
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectMediaItemNodes(item, out);
+    }
+    return out;
+  }
+
+  if (isMediaItemNode(value)) {
+    out.push(value);
+  }
+
+  for (const key of Object.keys(value)) {
+    const child = value[key];
+    if (child && typeof child === 'object') {
+      collectMediaItemNodes(child, out);
+    }
+  }
+
+  return out;
+}
+
+// Instagram now embeds post/reel data inside `<script type="application/json">`
+// blocks (a Polaris/ScheduledServerJS relay payload) instead of the older
+// `xdt_api__v1__media__shortcode__web_info` key. Walk every JSON script block
+// and collect anything that looks like a media item.
+function extractPostNodesFromHtml(html, targetCode = null) {
+  const nodes = [];
+  const scriptPattern = /<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+
+  while ((match = scriptPattern.exec(html)) !== null) {
+    try {
+      collectMediaItemNodes(JSON.parse(match[1]), nodes);
+    } catch {
+      // Skip script blocks that are not standalone JSON.
+    }
+  }
+
+  // Legacy fallback: older Instagram payloads used this key directly in the
+  // document body (kept for backward compatibility).
+  const legacy = extractJsonValueAfterKey(html, '"xdt_api__v1__media__shortcode__web_info":');
+  if (Array.isArray(legacy?.items)) {
+    for (const item of legacy.items) {
+      if (isMediaItemNode(item)) {
+        nodes.push(item);
+      }
+    }
+  }
+
+  const seen = new Map();
+  for (const node of nodes) {
+    const key = `${node.code || node.shortcode}|${node.pk || node.id || ''}`;
+    if (!seen.has(key)) {
+      seen.set(key, node);
+    }
+  }
+
+  const unique = Array.from(seen.values());
+  if (unique.length === 0) {
+    return [];
+  }
+
+  if (targetCode) {
+    const matchNode = unique.find((node) => node.code === targetCode || node.shortcode === targetCode);
+    return matchNode ? [matchNode] : unique;
+  }
+
+  return unique;
+}
+
+async function hydratePostNode(page, postUrl, expectedCode = null) {
+  try {
+    await page.goto(postUrl, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
+    const code = expectedCode || extractShortcodeFromUrl(postUrl);
+
+    let nodes = extractPostNodesFromHtml(await page.content(), code);
+
+    if (nodes.length === 0) {
+      // The data is server-rendered, but give the page a brief moment in case
+      // the first HTML snapshot is incomplete.
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      nodes = extractPostNodesFromHtml(await page.content(), code);
+    }
+
+    return nodes[0] || null;
   } catch {
     return null;
   }
@@ -442,6 +554,8 @@ module.exports = {
   createAsset,
   extractJsonValueAfterKey,
   findNestedValue,
+  extractShortcodeFromUrl,
+  extractPostNodesFromHtml,
   hydratePostNode,
   ensureNodeHasMedia,
   buildPostAssets,

@@ -2,13 +2,14 @@ const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
 
-const { DOWNLOADS_DIR, ANSI } = require('./constants');
+const { DOWNLOADS_DIR, ANSI, DEFAULT_USER_AGENT } = require('./constants');
 const {
   ensureDirectoryExists,
   renderProgressLine,
   clearProgressLine,
   finishProgressLine,
   createSmoothProgress,
+  createNullProgress,
   renderMenuBox,
   formatFileSize,
   formatDateTime,
@@ -25,7 +26,8 @@ function dedupeAssets(assets) {
   return Array.from(unique.values());
 }
 
-async function buildAssetsForSelection(scan, selectedOptions) {
+async function buildAssetsForSelection(scan, selectedOptions, options = {}) {
+  const { quiet = false } = options;
   const assets = [];
 
   if (selectedOptions.has('dp') && scan.profile.dpUrl) {
@@ -47,7 +49,7 @@ async function buildAssetsForSelection(scan, selectedOptions) {
 
   if (selectedOptions.has('highlights')) {
     if (scan.highlightAssets.length === 0 && scan.highlightEntries?.length > 0) {
-      console.log('\nRefreshing highlight media...');
+      if (!quiet) console.log('\nRefreshing highlight media...');
       scan.highlightAssets = await extractHighlights(scan.session.detailPage, scan.profile.username, scan.highlightEntries);
     }
     assets.push(...scan.highlightAssets);
@@ -58,8 +60,8 @@ async function buildAssetsForSelection(scan, selectedOptions) {
     return dedupeAssets(assets);
   }
 
-  console.log('\nPreparing selected post media...');
-  const prepareProgress = createSmoothProgress('Preparing media', 100);
+  if (!quiet) console.log('\nPreparing selected post media...');
+  const prepareProgress = quiet ? createNullProgress() : createSmoothProgress('Preparing media', 100);
   prepareProgress.pulseUntil(2, `Preparing media from ${scan.timelinePosts.length} scanned post(s)`);
   try {
     for (let i = 0; i < scan.timelinePosts.length; i++) {
@@ -84,61 +86,111 @@ async function buildAssetsForSelection(scan, selectedOptions) {
     finishProgressLine();
     throw error;
   }
-  console.log(`Prepared media from ${scan.timelinePosts.length} scanned post(s).`);
+  if (!quiet) console.log(`Prepared media from ${scan.timelinePosts.length} scanned post(s).`);
 
   return dedupeAssets(assets);
 }
 
-async function downloadMedia(assets, zipFilename, userAgent) {
-  ensureDirectoryExists(DOWNLOADS_DIR);
-  const zip = new JSZip();
-  let downloaded = 0;
-  const downloadProgress = createSmoothProgress('Downloading', 100);
-  downloadProgress.pulseUntil(2, `Download queue started with ${assets.length} file(s)`);
+async function fetchMediaBuffer(url, { userAgent, cookies, referer } = {}) {
+  const headers = {
+    'user-agent': userAgent || DEFAULT_USER_AGENT,
+    referer: referer || 'https://www.instagram.com/',
+    accept: '*/*',
+  };
+
+  if (cookies && cookies.length > 0) {
+    headers.cookie = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
+  }
+
+  const response = await fetch(url, { headers, redirect: 'follow' });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  return Buffer.from(await response.arrayBuffer());
+}
+
+async function downloadMediaToFiles(assets, outputDir, options = {}) {
+  const { userAgent, cookies, onLog } = options;
+  ensureDirectoryExists(outputDir);
+
+  const saved = [];
+  let ok = 0;
+  let failed = 0;
 
   for (let i = 0; i < assets.length; i++) {
     const asset = assets[i];
+    const relativePath = `${asset.folder}/${asset.filename}`;
+    const absoluteDir = path.join(outputDir, asset.folder);
+    const absolutePath = path.join(absoluteDir, asset.filename);
 
     try {
-      downloadProgress.pulseUntil(((i + 0.9) / assets.length) * 100, `${asset.folder}/${asset.filename}`);
-      const response = await fetch(asset.url, {
-        headers: {
-          'user-agent': userAgent,
-          referer: 'https://www.instagram.com/',
-        },
-      });
-
-      if (!response.ok) {
-        downloadProgress.stop();
-        clearProgressLine();
-        console.log(`Skipping ${asset.filename} - HTTP ${response.status}`);
-        downloadProgress.set(((i + 1) / assets.length) * 100, `Skipped ${asset.filename}`);
-        continue;
+      ensureDirectoryExists(absoluteDir);
+      const buffer = await fetchMediaBuffer(asset.url, { userAgent, cookies });
+      fs.writeFileSync(absolutePath, buffer);
+      saved.push(absolutePath);
+      ok += 1;
+      if (typeof onLog === 'function') {
+        onLog(`[${i + 1}/${assets.length}] ${relativePath} (${formatFileSize(buffer.length)})`);
       }
-
-      zip.file(`${asset.folder}/${asset.filename}`, Buffer.from(await response.arrayBuffer()));
-      downloaded += 1;
-      downloadProgress.set(((i + 1) / assets.length) * 100, `${asset.folder}/${asset.filename}`);
     } catch (error) {
-      downloadProgress.stop();
-      clearProgressLine();
-      console.log(`Failed to download ${asset.filename}: ${error.message}`);
-      downloadProgress.set(((i + 1) / assets.length) * 100, `Failed ${asset.filename}`);
+      failed += 1;
+      if (typeof onLog === 'function') {
+        onLog(`[${i + 1}/${assets.length}] FAILED ${relativePath}: ${error.message}`);
+      }
     }
   }
 
-  downloadProgress.complete('Download pass complete');
+  return { saved, ok, failed };
+}
+
+async function downloadMedia(assets, zipFilename, userAgent, options = {}) {
+  const { cookies, quiet = false, onLog, outputDir = DOWNLOADS_DIR } = options;
+  ensureDirectoryExists(outputDir);
+  const zip = new JSZip();
+  let downloaded = 0;
+  const downloadProgress = quiet ? null : createSmoothProgress('Downloading', 100);
+  if (downloadProgress) downloadProgress.pulseUntil(2, `Download queue started with ${assets.length} file(s)`);
+
+  for (let i = 0; i < assets.length; i++) {
+    const asset = assets[i];
+    const relativePath = `${asset.folder}/${asset.filename}`;
+
+    try {
+      if (downloadProgress) downloadProgress.pulseUntil(((i + 0.9) / assets.length) * 100, relativePath);
+      const buffer = await fetchMediaBuffer(asset.url, { userAgent, cookies });
+      zip.file(relativePath, buffer);
+      downloaded += 1;
+      if (downloadProgress) downloadProgress.set(((i + 1) / assets.length) * 100, relativePath);
+      if (typeof onLog === 'function') {
+        onLog(`[${i + 1}/${assets.length}] ${relativePath} (${formatFileSize(buffer.length)})`);
+      }
+    } catch (error) {
+      if (downloadProgress) {
+        downloadProgress.stop();
+        clearProgressLine();
+      }
+      console.log(`Failed to download ${asset.filename}: ${error.message}`);
+      if (downloadProgress) downloadProgress.set(((i + 1) / assets.length) * 100, `Failed ${asset.filename}`);
+      if (typeof onLog === 'function') {
+        onLog(`[${i + 1}/${assets.length}] FAILED ${relativePath}: ${error.message}`);
+      }
+    }
+  }
+
+  if (downloadProgress) downloadProgress.complete('Download pass complete');
 
   if (downloaded === 0) {
     console.log('No media could be downloaded.');
-    return;
+    return null;
   }
 
-  const absoluteZipPath = path.join(DOWNLOADS_DIR, zipFilename);
+  const absoluteZipPath = path.join(outputDir, zipFilename);
   let packageTick = 0;
   const zipBuffer = await zip.generateAsync(
     { type: 'nodebuffer' },
     (metadata) => {
+      if (quiet) return;
       const current = Math.max(1, Math.round(metadata.percent || 0));
       renderProgressLine('Packaging ZIP', current, 100, packageTick, metadata.currentFile || zipFilename);
       packageTick += 1;
@@ -147,6 +199,12 @@ async function downloadMedia(assets, zipFilename, userAgent) {
   finishProgressLine();
   fs.writeFileSync(absoluteZipPath, zipBuffer);
   const zipStats = fs.statSync(absoluteZipPath);
+
+  if (quiet) {
+    console.log(`ZIP: ${absoluteZipPath} (${formatFileSize(zipStats.size)}, ${downloaded} file(s))`);
+    return { zipPath: absoluteZipPath, downloaded };
+  }
+
   renderMenuBox(
     'Download Complete',
     `Downloaded ${downloaded} file(s) successfully`,
@@ -161,9 +219,13 @@ async function downloadMedia(assets, zipFilename, userAgent) {
 
   console.log(`\n${colorize('⭐ If you find this tool helpful, please give it a star on GitHub:', ANSI.yellow)}`);
   console.log(colorize('   https://github.com/sadiakant/instagram-cli-downloader\n', ANSI.cyan));
+
+  return { zipPath: absoluteZipPath, downloaded };
 }
 
 module.exports = {
   buildAssetsForSelection,
   downloadMedia,
+  downloadMediaToFiles,
+  fetchMediaBuffer,
 };

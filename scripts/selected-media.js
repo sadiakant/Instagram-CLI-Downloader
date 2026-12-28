@@ -149,21 +149,23 @@ function printSelectedMediaReport(items, assets) {
   );
 }
 
-async function scanSelectedMedia(session, links) {
+async function scanSelectedMedia(session, links, options = {}) {
+  const { quiet = false, onLog } = options;
+  const log = typeof onLog === 'function' ? onLog : quiet ? () => {} : null;
   const items = links.map(classifySelectedMediaLink);
   const assets = [];
-  const progress = createSmoothProgress('Scan progress', 100);
+  const progress = quiet ? null : createSmoothProgress('Scan progress', 100);
 
   try {
-    progress.pulseUntil(2, `Scanning ${items.length} selected link(s)`);
+    if (progress) progress.pulseUntil(2, `Scanning ${items.length} selected link(s)`);
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const label = `${item.type}: ${item.code || item.id || item.username}`;
-      progress.pulseUntil(((i + 0.5) / items.length) * 100, label);
+      if (progress) progress.pulseUntil(((i + 0.5) / items.length) * 100, label);
 
       if (item.type === 'post') {
-        const node = await hydratePostNode(session.detailPage, item.url);
+        const node = await hydratePostNode(session.detailPage, item.url, item.code);
         if (node) {
           assets.push(...buildPostAssets(node, DIRECT_POST_OPTIONS));
         }
@@ -180,17 +182,18 @@ async function scanSelectedMedia(session, links) {
         assets.push(...(await fetchProfileDpAsset(session.detailPage, item.username)));
       }
 
-      progress.set(((i + 1) / items.length) * 100, label);
+      if (progress) progress.set(((i + 1) / items.length) * 100, label);
+      if (log) log(`scanned ${label}`);
     }
 
-    progress.complete('Selected media scan complete');
+    if (progress) progress.complete('Selected media scan complete');
   } catch (error) {
-    progress.stop();
+    if (progress) progress.stop();
     throw error;
   }
 
   const uniqueAssets = dedupeAssets(assets);
-  printSelectedMediaReport(items, uniqueAssets);
+  if (!quiet) printSelectedMediaReport(items, uniqueAssets);
   return uniqueAssets;
 }
 
